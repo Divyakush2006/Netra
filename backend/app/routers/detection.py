@@ -43,6 +43,9 @@ async def analyze_frame(request: Request, file: UploadFile = File(...),
     # Step 2: Object Tracking
     tracked_objects = tracker.update(detections)
     
+    # Step 2b: Link dangerous objects (if detected) to the person holding them
+    tracked_objects = anomaly.link_dangerous_objects(tracked_objects, detections)
+
     # Step 3: Anomaly Scoring
     anomaly_scores = anomaly.score_all_tracks(tracked_objects)
     
