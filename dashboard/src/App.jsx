@@ -155,9 +155,9 @@ function LiveFeed({ cameraIp, detections }) {
                     {detections.map((d, i) => (
                         <span
                             key={i}
-                            className={`detection-chip ${d.class_name !== 'person' ? 'vehicle' : ''}`}
+                            className={`detection-chip ${d.dangerous ? 'danger' : d.class_name !== 'person' ? 'vehicle' : ''}`}
                         >
-                            {d.class_name === 'person' ? '👤' : '🚗'} {d.class_name}: {(d.confidence * 100).toFixed(0)}%
+                            {d.dangerous ? '⚠️' : d.class_name === 'person' ? '👤' : '🚗'} {d.class_name}: {(d.confidence * 100).toFixed(0)}%{d.dangerous ? ' · DANGEROUS' : ''}
                         </span>
                     ))}
                 </div>
@@ -312,7 +312,8 @@ function AnomalyScore({ score }) {
                                         key === 'curvature' ? '🔄 Path' :
                                             key === 'direction' ? '↩ Direction' :
                                                 key === 'zone' ? '🚧 Zone' :
-                                                    key === 'time' ? '🕐 Time' : key}
+                                                    key === 'time' ? '🕐 Time' :
+                                                        key === 'object' ? '⚠️ Object' : key}
                             </span>
                             <span className={`factor-value ${getFactorClass(val)}`}>
                                 {val.toFixed(1)}
@@ -566,6 +567,23 @@ function SystemStatus({ wsConnected, mqttConnected, stats }) {
 }
 
 // ============================================
+// Danger Toast — shown when the backend reports a dangerous object
+// ============================================
+function DangerToast({ alert }) {
+    if (!alert) return null;
+    return (
+        <div className="danger-toast slide-in" role="alert">
+            <div className="danger-toast-icon">⚠️</div>
+            <div>
+                <div className="danger-toast-title">Dangerous object detected</div>
+                <div className="danger-toast-msg">{alert.message}</div>
+                <div className="danger-toast-meta">CAM-{String(alert.camera_id || 1).padStart(2, '0')} • Threat: {(alert.threat_level || 'critical').toUpperCase()} • Score {(alert.score || alert.overall_score || 0).toFixed(1)}</div>
+            </div>
+        </div>
+    );
+}
+
+// ============================================
 // Main App
 // ============================================
 export default function App() {
@@ -591,6 +609,7 @@ export default function App() {
     const [settingsOpen, setSettingsOpen] = useState(false);
     const [mqttConnected, setMqttConnected] = useState(false);
     const [trackingStatus, setTrackingStatus] = useState({ running: false, target_locked: false });
+    const [dangerAlert, setDangerAlert] = useState(null);
 
     // Process WebSocket messages
     useEffect(() => {
@@ -605,6 +624,8 @@ export default function App() {
             }
             if (d.alerts?.length > 0) {
                 setAlerts((prev) => [...d.alerts, ...prev].slice(0, 20));
+                const danger = d.alerts.find((a) => a.dangerous);
+                if (danger) setDangerAlert(danger);
             }
             setStats((prev) => ({
                 ...prev,
@@ -846,6 +867,8 @@ export default function App() {
                     </button>
                 </div>
             )}
+
+            <DangerToast alert={dangerAlert} />
 
             {/* Dashboard Grid */}
             <main className="dashboard">

@@ -4,6 +4,7 @@ Runs YOLOv8 inference on camera frames.
 """
 
 import logging
+import os
 import time
 from typing import List, Optional
 from pathlib import Path
@@ -46,6 +47,13 @@ class YOLOEngine:
         63: "laptop",
         67: "cell phone",
     }
+
+    # Dangerous objects (opt-in): a second, higher-resolution pass for small objects such as knives.
+    # Off by default, so detection behaves exactly as before. Enable with NETRA_DANGER_DETECTION=1.
+    DANGEROUS_CLASSES = {43: "knife", 76: "scissors", 34: "baseball bat"}
+    DANGER_ENABLED = os.getenv("NETRA_DANGER_DETECTION", "0") == "1"
+    DANGER_IMGSZ = int(os.getenv("NETRA_DANGER_IMGSZ", "1280"))
+    DANGER_CONFIDENCE = float(os.getenv("NETRA_DANGER_CONFIDENCE", "0.35"))
 
     def __init__(self, model_path: str = None):
         self.model = None
@@ -117,6 +125,8 @@ class YOLOEngine:
                                      round(x2, 1), round(y2, 1)],
                             "class_id": cls_id,
                         })
+            if self.DANGER_ENABLED:
+                detections = self._detect_dangerous(frame, detections)
         else:
             # Mock detections for testing without YOLO
             detections = self._mock_detect(frame)
@@ -130,6 +140,29 @@ class YOLOEngine:
         )
 
         return detections
+
+    def _detect_dangerous(self, frame: np.ndarray, detections: List[dict]) -> List[dict]:
+        """Second pass at a higher input size for small dangerous objects; marks them dangerous=True."""
+        results = self.model(frame, verbose=False, conf=self.DANGER_CONFIDENCE,
+                             imgsz=self.DANGER_IMGSZ, classes=list(self.DANGEROUS_CLASSES))
+        found = []
+        for result in results:
+            if result.boxes is None:
+                continue
+            for box in result.boxes:
+                cls_id = int(box.cls[0])
+                x1, y1, x2, y2 = box.xyxy[0].tolist()
+                found.append({
+                    "class_name": self.DANGEROUS_CLASSES[cls_id],
+                    "confidence": round(float(box.conf[0]), 3),
+                    "bbox": [round(x1, 1), round(y1, 1), round(x2, 1), round(y2, 1)],
+                    "class_id": cls_id,
+                    "dangerous": True,
+                })
+        if not found:
+            return detections
+        found_ids = {d["class_id"] for d in found}
+        return [d for d in detections if d.get("class_id") not in found_ids] + found
 
     def detect_from_jpeg(self, jpeg_bytes: bytes, confidence_threshold: float = 0.4) -> List[dict]:
         """Run detection on JPEG bytes (from ESP32-CAM)."""

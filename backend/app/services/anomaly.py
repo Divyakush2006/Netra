@@ -51,6 +51,8 @@ class AnomalyEngine:
         self.restricted_zones: List[dict] = []
         self.quiet_hours = (23, 6)  # 11 PM to 6 AM = unusual activity
         self.score_history: Dict[int, List[dict]] = {}  # track_id → scores over time
+        self._armed: Dict[int, tuple] = {}          # track_id → (object name, last seen)
+        self._danger_alerted: Dict[int, float] = {}  # track_id → time of last dangerous-object alert
 
     def set_restricted_zones(self, zones: List[dict]):
         """
@@ -133,12 +135,22 @@ class AnomalyEngine:
         if time_score > 0:
             descriptions.append("Activity during unusual hours")
 
+        # --- 7. Dangerous object held (only present when dangerous-object detection is on) ---
+        armed_with = track.get("armed_with")
+        if armed_with:
+            factors["object"] = 10.0
+            descriptions.insert(0, f"Dangerous object: {armed_with}")
+
         # --- Compute Overall Score ---
         overall = sum(
             factors[k] * self.WEIGHTS[k] 
             for k in self.WEIGHTS
         )
         overall = round(min(10.0, overall), 1)
+
+        # A person holding a dangerous object is always critical
+        if armed_with:
+            overall = max(overall, 9.0)
 
         # Determine threat level
         if overall >= self.CRITICAL_THRESHOLD:
@@ -179,7 +191,42 @@ class AnomalyEngine:
     def get_alerts(self, tracks: List[dict]) -> List[dict]:
         """Get tracks that exceed the alert threshold."""
         scores = self.score_all_tracks(tracks)
-        return [s for s in scores if s["overall_score"] >= self.ALERT_THRESHOLD]
+        alerts = []
+        for s, t in zip(scores, tracks):
+            if s["overall_score"] < self.ALERT_THRESHOLD:
+                continue
+            if t.get("armed_with"):
+                # one dangerous-object alert per person per cooldown window
+                last = self._danger_alerted.get(t.get("track_id"))
+                if last is not None and time.time() - last < self.DANGER_ALERT_COOLDOWN:
+                    continue
+                self._danger_alerted[t.get("track_id")] = time.time()
+                s = dict(s, dangerous=True, score=s["overall_score"],
+                         message=f"Dangerous object detected: {t['armed_with']} held by person #{t.get('track_id')}")
+            alerts.append(s)
+        return alerts
+
+    DANGER_HOLD_SECONDS = 5.0       # keep a person armed briefly when the object drops out of a frame
+    DANGER_ALERT_COOLDOWN = 30.0
+
+    def link_dangerous_objects(self, tracks: List[dict], detections: List[dict]) -> List[dict]:
+        """Mark a person track as armed when a dangerous object's box touches it (box grown by 15%)."""
+        danger = [d for d in detections if d.get("dangerous")]
+        now = time.time()
+        for t in tracks:
+            if t.get("class_name") != "person":
+                continue
+            x1, y1, x2, y2 = t["bbox"]
+            gx, gy = 0.15 * (x2 - x1), 0.15 * (y2 - y1)
+            for d in danger:
+                a1, b1, a2, b2 = d["bbox"]
+                if a1 < x2 + gx and a2 > x1 - gx and b1 < y2 + gy and b2 > y1 - gy:
+                    self._armed[t["track_id"]] = (d["class_name"], now)
+                    break
+            seen = self._armed.get(t["track_id"])
+            if seen and now - seen[1] <= self.DANGER_HOLD_SECONDS:
+                t["armed_with"] = seen[0]
+        return tracks
 
     def get_score_history(self, track_id: int) -> List[dict]:
         """Get score history for a specific track."""
